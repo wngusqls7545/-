@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>QR 실시간 출석체크 시스템</title>
+    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+    <style>
+        body {
+            font-family: 'Malgun Gothic', '맑은 고딕', sans-serif;
+            color: #333;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .header-title {
+            text-align: center;
+            margin-bottom: 10px;
+        }
+        .header-desc {
+            text-align: center;
+            color: #666;
+            margin-bottom: 30px;
+            font-size: 14px;
+        }
+        hr { border: 0; border-top: 2px solid #eee; margin-bottom: 30px; }
+
+        /* 버튼 스타일 */
+        .btn-group { text-align: center; margin-bottom: 20px; }
+        .btn {
+            border: none; padding: 10px 20px; border-radius: 5px;
+            color: white; font-weight: bold; cursor: pointer;
+            margin: 0 5px; font-size: 15px;
+        }
+        .btn-blue { background-color: #0d6efd; }
+        .btn-red { background-color: #dc3545; }
+        .btn-gray { background-color: #6c757d; }
+        .btn-green { background-color: #198754; }
+
+        /* 상태 알림판 스타일 */
+        #status-board {
+            text-align: center; padding: 15px; font-weight: bold; font-size: 18px;
+            border-radius: 8px; margin-bottom: 20px; transition: 0.3s;
+            background-color: #f8f9fa; border: 1px solid #ddd;
+        }
+        .status-scanning { background-color: #d1ecf1 !important; color: #0c5460; border-color: #bee5eb !important; }
+        .status-success { background-color: #d4edda !important; color: #155724; border-color: #c3e6cb !important; }
+        .status-warning { background-color: #fff3cd !important; color: #856404; border-color: #ffeeba !important; }
+        .status-error { background-color: #f8d7da !important; color: #721c24; border-color: #f5c6cb !important; }
+
+        /* 카메라 영역 */
+        #reader-container { display: flex; justify-content: center; margin-bottom: 20px; }
+        #reader { width: 100%; max-width: 500px; border-radius: 8px; overflow: hidden; }
+
+        /* 수동 입력 영역 */
+        .manual-input-box {
+            background-color: #f8f9fa; padding: 20px; border-radius: 8px; margin-bottom: 30px;
+        }
+        .manual-input-box h3 { margin-top: 0; font-size: 16px; }
+        .manual-input-box p { font-size: 14px; color: #666; margin-bottom: 15px; }
+        .input-group { display: flex; gap: 10px; }
+        .input-group input {
+            flex: 1; padding: 10px; border: 1px solid #ccc; border-radius: 5px; font-size: 15px;
+        }
+
+        /* 테이블 스타일 */
+        .table-container h3 { margin-bottom: 15px; font-size: 18px; }
+        table { width: 100%; border-collapse: collapse; text-align: center; }
+        th, td { padding: 12px; border: 1px solid #dee2e6; }
+        th { background-color: #343a40; color: white; }
+        tr:nth-child(even) { background-color: #f8f9fa; }
+    </style>
+</head>
+<body>
+
+    <h1 class="header-title">QR 실시간 출석체크 시스템</h1>
+    <p class="header-desc">학생 QR 코드를 카메라로 스캔하면 출석, 중복 출석, 가짜 입력, 미등록 학생을 자동으로 판정합니다.</p>
+    <hr>
+
+    <div class="btn-group">
+        <button class="btn btn-blue" onclick="startScanner()">QR 스캔 시작</button>
+        <button class="btn btn-red" onclick="stopScanner()">QR 스캔 중지</button>
+        <button class="btn btn-gray" onclick="resetAttendance()">출석 초기화</button>
+    </div>
+
+    <div id="reader-container">
+        <div id="reader"></div>
+    </div>
+
+    <div id="status-board">시스템 대기 중입니다.</div>
+
+    <div class="manual-input-box">
+        <h3>수동 입력 테스트</h3>
+        <p>카메라가 안 될 경우 학번을 직접 입력해서 테스트할 수 있습니다.</p>
+        <div class="input-group">
+            <input type="text" id="manual-input" placeholder="예: 2024001" onkeypress="handleKeyPress(event)">
+            <button class="btn btn-green" onclick="manualCheck()">직접 출석체크</button>
+        </div>
+    </div>
+
+    <div class="table-container">
+        <h3>출석 기록</h3>
+        <table>
+            <thead>
+                <tr>
+                    <th>번호</th>
+                    <th>입력값</th>
+                    <th>판정 결과</th>
+                    <th>시간</th>
+                </tr>
+            </thead>
+            <tbody id="log-table-body">
+                </tbody>
+        </table>
+    </div>
+
+    <script>
+        // === 1. 데이터 설정 (파이썬 코드와 동일하게 구성) ===
+        const registeredStudents = new Set(["2024001", "2024002", "2024003", "2024004", "2024005"]);
+        let attendanceSet = new Set();
+        let logCounter = 1;
+        let html5QrCode = null;
+        
+        // 스캔 중복 방지를 위한 타이머 변수
+        let lastScannedId = "";
+        let scanPause = false;
+
+        // === 2. 출석 판별 로직 (파이썬 함수 번역) ===
+        function checkAttendance(studentId) {
+            let resultText = "";
+            let statusClass = "";
+
+            // 1) 가짜 입력 검사 (숫자로만 이루어져 있는지 정규식으로 확인)
+            if (!/^\d+$/.test(studentId)) {
+                resultText = "가짜 입력";
+                statusClass = "status-error";
+            }
+            // 2) 미등록 학생 검사
+            else if (!registeredStudents.has(studentId)) {
+                resultText = "미등록 학생";
+                statusClass = "status-error";
+            }
+            // 3) 중복 출석 검사
+            else if (attendanceSet.has(studentId)) {
+                resultText = "중복 출석";
+                statusClass = "status-warning";
+            }
+            // 4) 정상 출석 처리
+            else {
+                attendanceSet.add(studentId);
+                resultText = "출석 완료";
+                statusClass = "status-success";
+            }
+
+            updateStatusBoard(studentId, resultText, statusClass);
+            addLog(studentId, resultText);
+        }
+
+        // === 3. UI 업데이트 기능 ===
+        function updateStatusBoard(id, result, className) {
+            const board = document.getElementById("status-board");
+            board.className = className;
+            board.innerText = `${id} : ${result}`;
+        }
+
+        function addLog(id, result) {
+            const tbody = document.getElementById("log-table-body");
+            const now = new Date();
+            const timeString = now.toLocaleTimeString('ko-KR'); // ex) 오전 10:38:50
+
+            const row = document.createElement("tr");
+            row.innerHTML = `
+                <td>${logCounter++}</td>
+                <td>${id}</td>
+                <td>${result}</td>
+                <td>${timeString}</td>
+            `;
+            // 최신 기록이 위로 올라오도록 prepend 사용
+            tbody.prepend(row);
+        }
+
+        // === 4. 수동 입력 처리 ===
+        function manualCheck() {
+            const inputElement = document.getElementById("manual-input");
+            const value = inputElement.value.trim();
+            if (value === "") return;
+
+            checkAttendance(value);
+            inputElement.value = ""; // 입력창 초기화
+        }
+
+        function handleKeyPress(event) {
+            if (event.key === 'Enter') {
+                manualCheck();
+            }
+        }
+
+        // === 5. 카메라 스캔 제어 ===
+        function startScanner() {
+            if (html5QrCode && html5QrCode.isScanning) return;
+
+            const board = document.getElementById("status-board");
+            board.className = "status-scanning";
+            board.innerText = "QR 스캔 중입니다.";
+
+            html5QrCode = new Html5Qrcode("reader");
+            
+            // 후면 카메라(environment) 우선 사용
+            html5QrCode.start(
+                { facingMode: "environment" },
+                {
+                    fps: 10,    // 초당 10프레임 검사
+                    qrbox: { width: 250, height: 250 } // 인식 영역 크기
+                },
+                (decodedText) => {
+                    // QR 인식 성공 시 콜백
+                    if (scanPause || lastScannedId === decodedText) return;
+                    
+                    // 같은 QR을 미친듯이 연속 스캔하는 것 방지 (2초 딜레이)
+                    lastScannedId = decodedText;
+                    scanPause = true;
+                    
+                    checkAttendance(decodedText);
+                    
+                    setTimeout(() => {
+                        scanPause = false;
+                        lastScannedId = "";
+                        // 상태판을 다시 '스캔 중'으로 복구
+                        if(html5QrCode && html5QrCode.isScanning) {
+                            board.className = "status-scanning";
+                            board.innerText = "QR 스캔 중입니다.";
+                        }
+                    }, 2000);
+                },
+                (errorMessage) => {
+                    // 인식 실패 시 (로그만 남기고 무시)
+                }
+            ).catch((err) => {
+                alert("카메라를 시작할 수 없습니다. 권한을 허용했는지 확인해주세요.");
+            });
+        }
+
+        function stopScanner() {
+            if (html5QrCode && html5QrCode.isScanning) {
+                html5QrCode.stop().then(() => {
+                    html5QrCode.clear();
+                    const board = document.getElementById("status-board");
+                    board.className = "";
+                    board.innerText = "스캔이 중지되었습니다.";
+                });
+            }
+        }
+
+        function resetAttendance() {
+            if(confirm("출석 기록을 모두 초기화하시겠습니까?")) {
+                attendanceSet.clear();
+                logCounter = 1;
+                document.getElementById("log-table-body").innerHTML = "";
+                const board = document.getElementById("status-board");
+                board.className = "";
+                board.innerText = "출석이 초기화되었습니다.";
+            }
+        }
+    </script>
+</body>
+</html>
